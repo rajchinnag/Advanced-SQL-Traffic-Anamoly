@@ -1,0 +1,804 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SmartSQL Route Advisor</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css" />
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            color: #333;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+            color: white;
+        }
+
+        .header h1 {
+            font-size: 2.5rem;
+            margin-bottom: 10px;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+        }
+
+        .header p {
+            font-size: 1.1rem;
+            opacity: 0.9;
+        }
+
+        .main-content {
+            display: grid;
+            grid-template-columns: 1fr 2fr;
+            gap: 20px;
+            height: 70vh;
+        }
+
+        .control-panel {
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(10px);
+            border-radius: 15px;
+            padding: 25px;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.1);
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .form-group label {
+            font-weight: 600;
+            color: #555;
+            font-size: 0.95rem;
+        }
+
+        .form-group select,
+        .form-group input {
+            padding: 12px;
+            border: 2px solid #e1e5e9;
+            border-radius: 8px;
+            font-size: 1rem;
+            transition: all 0.3s ease;
+        }
+
+        .form-group select:focus,
+        .form-group input:focus {
+            outline: none;
+            border-color: #667eea;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+        }
+
+        .btn {
+            padding: 12px 24px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+
+        .btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 25px rgba(102, 126, 234, 0.3);
+        }
+
+        .btn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .route-info {
+            background: rgba(255, 255, 255, 0.9);
+            border-radius: 10px;
+            padding: 15px;
+            margin-top: 20px;
+            display: none;
+        }
+
+        .route-info.active {
+            display: block;
+        }
+
+        .route-stats {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
+            margin-bottom: 15px;
+        }
+
+        .stat-card {
+            background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+            color: white;
+            padding: 15px;
+            border-radius: 8px;
+            text-align: center;
+        }
+
+        .stat-value {
+            font-size: 1.5rem;
+            font-weight: bold;
+            margin-bottom: 5px;
+        }
+
+        .stat-label {
+            font-size: 0.9rem;
+            opacity: 0.9;
+        }
+
+        .map-container {
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(10px);
+            border-radius: 15px;
+            overflow: hidden;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.1);
+            position: relative;
+        }
+
+        #map {
+            height: 100%;
+            width: 100%;
+            min-height: 500px;
+        }
+
+        .loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(255, 255, 255, 0.9);
+            padding: 20px;
+            border-radius: 10px;
+            text-align: center;
+            z-index: 1000;
+            display: none;
+        }
+
+        .loading.active {
+            display: block;
+        }
+
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #667eea;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 10px;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        .status-bar {
+            background: rgba(255, 255, 255, 0.9);
+            padding: 10px 20px;
+            border-radius: 10px;
+            margin-top: 15px;
+            font-size: 0.9rem;
+            color: #666;
+        }
+
+        .traffic-legend {
+            display: flex;
+            justify-content: space-around;
+            margin-top: 15px;
+            padding: 10px;
+            background: rgba(255, 255, 255, 0.7);
+            border-radius: 8px;
+        }
+
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            font-size: 0.85rem;
+        }
+
+        .legend-color {
+            width: 20px;
+            height: 4px;
+            border-radius: 2px;
+        }
+
+        .legend-color.free { background: #4CAF50; }
+        .legend-color.moderate { background: #FF9800; }
+        .legend-color.heavy { background: #F44336; }
+
+        @media (max-width: 768px) {
+            .main-content {
+                grid-template-columns: 1fr;
+                height: auto;
+            }
+            
+            .header h1 {
+                font-size: 2rem;
+            }
+            
+            #map {
+                min-height: 400px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🚗 SmartSQL Route Advisor</h1>
+            <p>Intelligent route planning with real-time traffic analysis</p>
+        </div>
+
+        <div class="main-content">
+            <div class="control-panel">
+                <div class="form-group">
+                    <label for="citySelect">Select City</label>
+                    <select id="citySelect">
+                        <option value="">Choose a city...</option>
+                        <option value="hyderabad">Hyderabad</option>
+                        <option value="bangalore">Bangalore</option>
+                        <option value="chennai">Chennai</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="startLocation">Start Location</label>
+                    <input type="text" id="startLocation" placeholder="Enter starting point or use GPS">
+                    <button type="button" class="btn" id="useGpsBtn" style="margin-top: 10px; font-size: 0.9rem;">📍 Use Current Location</button>
+                </div>
+
+                <div class="form-group">
+                    <label for="endLocation">Destination</label>
+                    <input type="text" id="endLocation" placeholder="Enter destination">
+                </div>
+
+                <button type="button" class="btn" id="findRouteBtn">🔍 Find Best Route</button>
+
+                <div class="route-info" id="routeInfo">
+                    <div class="route-stats">
+                        <div class="stat-card">
+                            <div class="stat-value" id="totalTime">--</div>
+                            <div class="stat-label">Travel Time</div>
+                        </div>
+                        <div class="stat-card">
+                            <div class="stat-value" id="totalDistance">--</div>
+                            <div class="stat-label">Distance</div>
+                        </div>
+                    </div>
+                    <div id="routeDetails"></div>
+                </div>
+
+                <div class="traffic-legend">
+                    <div class="legend-item">
+                        <div class="legend-color free"></div>
+                        <span>Free Flow</span>
+                    </div>
+                    <div class="legend-item">
+                        <div class="legend-color moderate"></div>
+                        <span>Moderate</span>
+                    </div>
+                    <div class="legend-item">
+                        <div class="legend-color heavy"></div>
+                        <span>Heavy Traffic</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="map-container">
+                <div class="loading" id="loadingIndicator">
+                    <div class="spinner"></div>
+                    <div>Calculating optimal route...</div>
+                </div>
+                <div id="map"></div>
+            </div>
+        </div>
+
+        <div class="status-bar" id="statusBar">
+            Ready to plan your journey. Select a city and enter locations to get started.
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+    <script>
+        // Application State
+        let map;
+        let currentRoute = null;
+        let startMarker = null;
+        let endMarker = null;
+        let userLocation = null;
+
+        // Mock Database - In real implementation, this would be PostgreSQL
+        const mockDatabase = {
+            cities: {
+                hyderabad: {
+                    name: "Hyderabad",
+                    center: [17.3850, 78.4867],
+                    bounds: [[17.2000, 78.2000], [17.6000, 78.8000]]
+                },
+                bangalore: {
+                    name: "Bangalore",
+                    center: [12.9716, 77.5946],
+                    bounds: [[12.7000, 77.3000], [13.2000, 77.9000]]
+                },
+                chennai: {
+                    name: "Chennai",
+                    center: [13.0827, 80.2707],
+                    bounds: [[12.8000, 79.9000], [13.4000, 80.6000]]
+                }
+            },
+            
+            roadSegments: {
+                hyderabad: [
+                    { id: 1, name: "Outer Ring Road", coords: [[17.3850, 78.4867], [17.4200, 78.5200]], speed: 60, trafficStatus: 'free' },
+                    { id: 2, name: "Banjara Hills Road", coords: [[17.4200, 78.5200], [17.4500, 78.4800]], speed: 40, trafficStatus: 'moderate' },
+                    { id: 3, name: "Jubilee Hills", coords: [[17.4500, 78.4800], [17.4300, 78.4500]], speed: 25, trafficStatus: 'heavy' },
+                    { id: 4, name: "Gachibowli Road", coords: [[17.4300, 78.4500], [17.4000, 78.3800]], speed: 50, trafficStatus: 'free' },
+                    { id: 5, name: "Hitech City", coords: [[17.4000, 78.3800], [17.4500, 78.3900]], speed: 35, trafficStatus: 'moderate' }
+                ],
+                bangalore: [
+                    { id: 1, name: "Outer Ring Road", coords: [[12.9716, 77.5946], [13.0200, 77.6200]], speed: 55, trafficStatus: 'moderate' },
+                    { id: 2, name: "Whitefield Road", coords: [[13.0200, 77.6200], [13.0500, 77.7000]], speed: 30, trafficStatus: 'heavy' },
+                    { id: 3, name: "Electronic City", coords: [[13.0500, 77.7000], [12.9500, 77.6500]], speed: 45, trafficStatus: 'free' },
+                    { id: 4, name: "Koramangala", coords: [[12.9500, 77.6500], [12.9300, 77.6200]], speed: 25, trafficStatus: 'heavy' },
+                    { id: 5, name: "MG Road", coords: [[12.9300, 77.6200], [12.9716, 77.5946]], speed: 20, trafficStatus: 'heavy' }
+                ],
+                chennai: [
+                    { id: 1, name: "Anna Salai", coords: [[13.0827, 80.2707], [13.0500, 80.2500]], speed: 30, trafficStatus: 'heavy' },
+                    { id: 2, name: "OMR Road", coords: [[13.0500, 80.2500], [12.9500, 80.2200]], speed: 60, trafficStatus: 'free' },
+                    { id: 3, name: "ECR Road", coords: [[12.9500, 80.2200], [12.9800, 80.2800]], speed: 50, trafficStatus: 'moderate' },
+                    { id: 4, name: "GST Road", coords: [[12.9800, 80.2800], [13.0200, 80.2600]], speed: 40, trafficStatus: 'moderate' },
+                    { id: 5, name: "Poonamallee Road", coords: [[13.0200, 80.2600], [13.0827, 80.2707]], speed: 35, trafficStatus: 'moderate' }
+                ]
+            }
+        };
+
+        // Initialize Application
+        document.addEventListener('DOMContentLoaded', function() {
+            initializeMap();
+            bindEventListeners();
+            updateStatus("Application initialized. Ready to plan routes.");
+        });
+
+        function initializeMap() {
+            // Initialize map centered on India
+            map = L.map('map').setView([17.3850, 78.4867], 6);
+            
+            // Add tile layer
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© OpenStreetMap contributors'
+            }).addTo(map);
+
+            updateStatus("Map loaded successfully.");
+        }
+
+        function bindEventListeners() {
+            // City selection
+            document.getElementById('citySelect').addEventListener('change', handleCityChange);
+            
+            // GPS location
+            document.getElementById('useGpsBtn').addEventListener('click', getCurrentLocation);
+            
+            // Route finding
+            document.getElementById('findRouteBtn').addEventListener('click', findRoute);
+            
+            // Map click for location selection
+            map.on('click', handleMapClick);
+        }
+
+        function handleCityChange(event) {
+            const cityKey = event.target.value;
+            if (!cityKey) return;
+            
+            const city = mockDatabase.cities[cityKey];
+            if (city) {
+                map.setView(city.center, 12);
+                updateStatus(`Focused on ${city.name}. Click on map to set locations or use GPS.`);
+                
+                // Clear previous markers and routes
+                clearMapElements();
+            }
+        }
+
+        function getCurrentLocation() {
+            if (!navigator.geolocation) {
+                alert('Geolocation is not supported by this browser.');
+                return;
+            }
+
+            updateStatus("Getting your location...");
+            const gpsBtn = document.getElementById('useGpsBtn');
+            gpsBtn.disabled = true;
+            gpsBtn.textContent = "📍 Getting Location...";
+
+            navigator.geolocation.getCurrentPosition(
+                function(position) {
+                    userLocation = [position.coords.latitude, position.coords.longitude];
+                    
+                    // Add marker for current location
+                    if (startMarker) {
+                        map.removeLayer(startMarker);
+                    }
+                    
+                    startMarker = L.marker(userLocation, {
+                        draggable: true,
+                        icon: L.divIcon({
+                            className: 'custom-marker',
+                            html: '📍',
+                            iconSize: [30, 30],
+                            iconAnchor: [15, 15]
+                        })
+                    }).addTo(map);
+                    
+                    // Update input field
+                    document.getElementById('startLocation').value = `GPS: ${userLocation[0].toFixed(4)}, ${userLocation[1].toFixed(4)}`;
+                    
+                    // Center map on user location
+                    map.setView(userLocation, 14);
+                    
+                    updateStatus("Current location set as starting point.");
+                    gpsBtn.disabled = false;
+                    gpsBtn.textContent = "📍 Use Current Location";
+                },
+                function(error) {
+                    updateStatus("Could not get your location. Please enter manually.");
+                    gpsBtn.disabled = false;
+                    gpsBtn.textContent = "📍 Use Current Location";
+                }
+            );
+        }
+
+        function handleMapClick(event) {
+            const lat = event.latlng.lat;
+            const lng = event.latlng.lng;
+            
+            // Determine which location to set based on current state
+            const startInput = document.getElementById('startLocation');
+            const endInput = document.getElementById('endLocation');
+            
+            if (!startInput.value) {
+                // Set start location
+                if (startMarker) {
+                    map.removeLayer(startMarker);
+                }
+                
+                startMarker = L.marker([lat, lng], {
+                    draggable: true,
+                    icon: L.divIcon({
+                        className: 'custom-marker',
+                        html: '🚩',
+                        iconSize: [30, 30],
+                        iconAnchor: [15, 15]
+                    })
+                }).addTo(map);
+                
+                startInput.value = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+                updateStatus("Start location set. Click again to set destination.");
+                
+            } else if (!endInput.value) {
+                // Set end location
+                if (endMarker) {
+                    map.removeLayer(endMarker);
+                }
+                
+                endMarker = L.marker([lat, lng], {
+                    draggable: true,
+                    icon: L.divIcon({
+                        className: 'custom-marker',
+                        html: '🏁',
+                        iconSize: [30, 30],
+                        iconAnchor: [15, 15]
+                    })
+                }).addTo(map);
+                
+                endInput.value = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+                updateStatus("Destination set. Ready to find route!");
+            }
+        }
+
+        function findRoute() {
+            const citySelect = document.getElementById('citySelect');
+            const startLocation = document.getElementById('startLocation').value;
+            const endLocation = document.getElementById('endLocation').value;
+            
+            // Validation
+            if (!citySelect.value) {
+                alert('Please select a city first.');
+                return;
+            }
+            
+            if (!startLocation || !endLocation) {
+                alert('Please set both start and destination locations.');
+                return;
+            }
+            
+            // Show loading
+            showLoading(true);
+            updateStatus("Calculating optimal route using SQL algorithms...");
+            
+            // Simulate API call delay
+            setTimeout(() => {
+                calculateRoute(citySelect.value, startLocation, endLocation);
+            }, 2000);
+        }
+
+        function calculateRoute(cityKey, startLoc, endLoc) {
+            try {
+                // Parse coordinates
+                const startCoords = parseCoordinates(startLoc);
+                const endCoords = parseCoordinates(endLoc);
+                
+                if (!startCoords || !endCoords) {
+                    throw new Error('Invalid coordinates format');
+                }
+                
+                // Get road segments for the city
+                const segments = mockDatabase.roadSegments[cityKey] || [];
+                
+                // Simple route calculation (in real app, this would be SQL-based with PostGIS)
+                const route = calculateOptimalPath(startCoords, endCoords, segments);
+                
+                // Display route on map
+                displayRoute(route, startCoords, endCoords);
+                
+                // Show route information
+                showRouteInfo(route);
+                
+                hideLoading();
+                updateStatus("Route calculated successfully! Check the map for details.");
+                
+            } catch (error) {
+                hideLoading();
+                updateStatus("Error calculating route: " + error.message);
+                alert('Error calculating route. Please check your inputs.');
+            }
+        }
+
+        function parseCoordinates(coordString) {
+            // Handle GPS format or manual coordinates
+            const gpsMatch = coordString.match(/GPS: ([\d.-]+), ([\d.-]+)/);
+            if (gpsMatch) {
+                return [parseFloat(gpsMatch[1]), parseFloat(gpsMatch[2])];
+            }
+            
+            const coordMatch = coordString.match(/([\d.-]+),\s*([\d.-]+)/);
+            if (coordMatch) {
+                return [parseFloat(coordMatch[1]), parseFloat(coordMatch[2])];
+            }
+            
+            return null;
+        }
+
+        function calculateOptimalPath(start, end, segments) {
+            // Simplified routing algorithm (in real app, use PostGIS pgRouting)
+            let route = {
+                segments: [],
+                totalTime: 0,
+                totalDistance: 0,
+                path: []
+            };
+            
+            // Find segments that create a reasonable path
+            let currentPoint = start;
+            let remainingSegments = [...segments];
+            
+            // Add start point to path
+            route.path.push(currentPoint);
+            
+            // Simple greedy approach - find closest segments
+            while (remainingSegments.length > 0 && route.segments.length < 4) {
+                let bestSegment = null;
+                let bestDistance = Infinity;
+                
+                remainingSegments.forEach(segment => {
+                    const startDist = calculateDistance(currentPoint, segment.coords[0]);
+                    const endDist = calculateDistance(currentPoint, segment.coords[1]);
+                    const minDist = Math.min(startDist, endDist);
+                    
+                    if (minDist < bestDistance) {
+                        bestDistance = minDist;
+                        bestSegment = segment;
+                    }
+                });
+                
+                if (bestSegment) {
+                    route.segments.push(bestSegment);
+                    
+                    // Add segment coordinates to path
+                    bestSegment.coords.forEach(coord => {
+                        route.path.push(coord);
+                    });
+                    
+                    // Calculate segment metrics
+                    const segmentDistance = calculateDistance(bestSegment.coords[0], bestSegment.coords[1]);
+                    const segmentTime = (segmentDistance / bestSegment.speed) * 60; // minutes
+                    
+                    route.totalDistance += segmentDistance;
+                    route.totalTime += segmentTime;
+                    
+                    // Update current point and remove used segment
+                    currentPoint = bestSegment.coords[bestSegment.coords.length - 1];
+                    remainingSegments = remainingSegments.filter(s => s.id !== bestSegment.id);
+                }
+            }
+            
+            // Add end point to path
+            route.path.push(end);
+            
+            return route;
+        }
+
+        function calculateDistance(point1, point2) {
+            // Haversine formula for distance calculation
+            const R = 6371; // Earth's radius in km
+            const dLat = (point2[0] - point1[0]) * Math.PI / 180;
+            const dLon = (point2[1] - point1[1]) * Math.PI / 180;
+            const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+                    Math.cos(point1[0] * Math.PI / 180) * Math.cos(point2[0] * Math.PI / 180) *
+                    Math.sin(dLon/2) * Math.sin(dLon/2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+            return R * c;
+        }
+
+        function displayRoute(route, start, end) {
+            // Clear existing route
+            if (currentRoute) {
+                map.removeLayer(currentRoute);
+            }
+            
+            // Create route polyline with traffic colors
+            const routeCoords = route.path;
+            
+            // Main route line
+            currentRoute = L.polyline(routeCoords, {
+                color: '#4285F4',
+                weight: 6,
+                opacity: 0.8
+            }).addTo(map);
+            
+            // Add traffic-colored segments
+            route.segments.forEach(segment => {
+                const color = getTrafficColor(segment.trafficStatus);
+                L.polyline(segment.coords, {
+                    color: color,
+                    weight: 8,
+                    opacity: 0.9
+                }).addTo(map);
+            });
+            
+            // Fit map to show entire route
+            const bounds = L.latLngBounds(routeCoords);
+            map.fitBounds(bounds, { padding: [20, 20] });
+            
+            // Add route markers if not already present
+            if (!startMarker) {
+                startMarker = L.marker(start, {
+                    icon: L.divIcon({
+                        className: 'custom-marker',
+                        html: '🚩',
+                        iconSize: [30, 30],
+                        iconAnchor: [15, 15]
+                    })
+                }).addTo(map);
+            }
+            
+            if (!endMarker) {
+                endMarker = L.marker(end, {
+                    icon: L.divIcon({
+                        className: 'custom-marker',
+                        html: '🏁',
+                        iconSize: [30, 30],
+                        iconAnchor: [15, 15]
+                    })
+                }).addTo(map);
+            }
+        }
+
+        function getTrafficColor(trafficStatus) {
+            switch (trafficStatus) {
+                case 'free': return '#4CAF50';
+                case 'moderate': return '#FF9800';
+                case 'heavy': return '#F44336';
+                default: return '#4285F4';
+            }
+        }
+
+        function showRouteInfo(route) {
+            const routeInfo = document.getElementById('routeInfo');
+            const totalTime = document.getElementById('totalTime');
+            const totalDistance = document.getElementById('totalDistance');
+            const routeDetails = document.getElementById('routeDetails');
+            
+            // Update stats
+            totalTime.textContent = `${Math.round(route.totalTime)} min`;
+            totalDistance.textContent = `${route.totalDistance.toFixed(1)} km`;
+            
+            // Update route details
+            let detailsHTML = '<h4>Route Segments:</h4><ul>';
+            route.segments.forEach(segment => {
+                const statusIcon = segment.trafficStatus === 'free' ? '🟢' : 
+                                 segment.trafficStatus === 'moderate' ? '🟡' : '🔴';
+                detailsHTML += `<li>${statusIcon} ${segment.name} (${segment.speed} km/h)</li>`;
+            });
+            detailsHTML += '</ul>';
+            
+            routeDetails.innerHTML = detailsHTML;
+            
+            // Show route info panel
+            routeInfo.classList.add('active');
+        }
+
+        function showLoading(show) {
+            const loading = document.getElementById('loadingIndicator');
+            if (show) {
+                loading.classList.add('active');
+            } else {
+                loading.classList.remove('active');
+            }
+        }
+
+        function hideLoading() {
+            showLoading(false);
+        }
+
+        function clearMapElements() {
+            if (currentRoute) {
+                map.removeLayer(currentRoute);
+                currentRoute = null;
+            }
+            if (startMarker) {
+                map.removeLayer(startMarker);
+                startMarker = null;
+            }
+            if (endMarker) {
+                map.removeLayer(endMarker);
+                endMarker = null;
+            }
+            
+            // Clear route info
+            document.getElementById('routeInfo').classList.remove('active');
+            document.getElementById('startLocation').value = '';
+            document.getElementById('endLocation').value = '';
+        }
+
+        function updateStatus(message) {
+            document.getElementById('statusBar').textContent = message;
+        }
+
+        // Auto-refresh route every 2 minutes (simulate real-time updates)
+        setInterval(() => {
+            if (currentRoute && document.getElementById('routeInfo').classList.contains('active')) {
+                updateStatus("Checking for traffic updates...");
+                // In real app, this would fetch fresh traffic data
+                setTimeout(() => {
+                    updateStatus("Traffic data updated. Route is current.");
+                }, 1000);
+            }
+        }, 120000);
+    </script>
+</body>
+</html>

@@ -1,0 +1,1253 @@
+# ================================================
+# DOCKER COMPOSE - Complete Development Setup
+# ================================================
+
+version: '3.8'
+
+services:
+  # PostgreSQL Database with PostGIS
+  postgres:
+    image: postgis/postgis:15-3.3
+    container_name: smartsql_postgres
+    environment:
+      POSTGRES_DB: smartsql_routes
+      POSTGRES_USER: smartsql_user
+      POSTGRES_PASSWORD: smartsql_password
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql:/docker-entrypoint-initdb.d
+    networks:
+      - smartsql_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U smartsql_user -d smartsql_routes"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Redis for Caching (Optional)
+  redis:
+    image: redis:7-alpine
+    container_name: smartsql_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - smartsql_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # FastAPI Backend
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: smartsql_backend
+    environment:
+      - DATABASE_URL=postgresql://smartsql_user:smartsql_password@postgres:5432/smartsql_routes
+      - REDIS_URL=redis://redis:6379
+      - TOMTOM_API_KEY=${TOMTOM_API_KEY}
+      - ENVIRONMENT=development
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - smartsql_network
+    volumes:
+      - ./backend:/app
+    restart: unless-stopped
+
+  # Frontend Web Server
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: smartsql_frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    networks:
+      - smartsql_network
+    volumes:
+      - ./frontend:/usr/share/nginx/html
+    restart: unless-stopped
+
+  # pgAdmin for Database Management (Optional)
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: smartsql_pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@smartsql.com
+      PGADMIN_DEFAULT_PASSWORD: admin123
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    ports:
+      - "5050:80"
+    depends_on:
+      - postgres
+    networks:
+      - smartsql_network
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+
+volumes:
+  postgres_data:
+  redis_data:
+  pgadmin_data:
+
+networks:
+  smartsql_network:
+    driver: bridge
+
+---
+
+# ================================================
+# DOCKERFILE FOR BACKEND
+# ================================================
+
+# Dockerfile.backend
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    gcc \
+    postgresql-client \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy requirements first for better caching
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy application code
+COPY ./backend .
+
+# Create non-root user
+RUN adduser --disabled-password --gecos '' appuser
+RUN chown -R appuser:appuser /app
+USER appuser
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=30s --start-period=5s --retries=3 \
+    CMD python -c "import requests; requests.get('http://localhost:8000/')"
+
+# Start application
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+
+---
+
+# ================================================
+# DOCKERFILE FOR FRONTEND
+# ================================================
+
+# Dockerfile.frontend
+FROM nginx:alpine
+
+# Copy custom nginx configuration
+COPY nginx.conf /etc/nginx/nginx.conf
+
+# Copy frontend files
+COPY ./frontend /usr/share/nginx/html
+
+# Set permissions
+RUN chown -R nginx:nginx /usr/share/nginx/html
+
+EXPOSE 80
+
+CMD ["nginx", "-g", "daemon off;"]
+
+---
+
+# ================================================
+# NGINX CONFIGURATION
+# ================================================
+
+# nginx.conf
+events {
+    worker_connections 1024;
+}
+
+http {
+    include       /etc/nginx/mime.types;
+    default_type  application/octet-stream;
+    
+    sendfile        on;
+    keepalive_timeout  65;
+    
+    # API Proxy Configuration
+    upstream backend {
+        server backend:8000;
+    }
+    
+    server {
+        listen 80;
+        server_name localhost;
+        
+        # Frontend static files
+        location / {
+            root /usr/share/nginx/html;
+            index index.html;
+            try_files $uri $uri/ /index.html;
+        }
+        
+        # API proxy
+        location /api/ {
+            proxy_pass http://backend;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            
+            # CORS headers
+            add_header 'Access-Control-Allow-Origin' '*' always;
+            add_header 'Access-Control-Allow-Methods' 'GET, POST, PUT, DELETE, OPTIONS' always;
+            add_header 'Access-Control-Allow-Headers' 'DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,Authorization' always;
+        }
+        
+        # Handle preflight requests
+        location ~ ^/api/(.*)$ {
+            if ($request_method = 'OPTIONS') {
+                add_header 'Access-Control-Allow-Origin' '*';
+                add_header 'Access-Control-Allow-Methods' 'GET, POST, PUT, DELETE, OPTIONS';
+                add_header 'Access-Control-Allow-Headers' 'DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,Authorization';
+                add_header 'Access-Control-Max-Age' 1728000;
+                add_header 'Content-Type' 'text/plain; charset=utf-8';
+                add_header 'Content-Length' 0;
+                return 204;
+            }
+        }
+    }
+}
+
+---
+
+# ================================================
+# PYTHON REQUIREMENTS
+# ================================================
+
+# requirements.txt
+fastapi==0.104.1
+uvicorn[standard]==0.24.0
+asyncpg==0.29.0
+pydantic==2.5.0
+httpx==0.25.2
+python-multipart==0.0.6
+python-dotenv==1.0.0
+redis==5.0.1
+celery==5.3.4
+prometheus-client==0.19.0
+structlog==23.2.0
+psycopg2-binary==2.9.9
+
+# Development dependencies
+pytest==7.4.3
+pytest-asyncio==0.21.1
+black==23.11.0
+flake8==6.1.0
+mypy==1.7.1
+
+---
+
+# ================================================
+# ENVIRONMENT CONFIGURATION
+# ================================================
+
+# .env.example
+# Database Configuration
+DATABASE_URL=postgresql://smartsql_user:smartsql_password@localhost:5432/smartsql_routes
+POSTGRES_DB=smartsql_routes
+POSTGRES_USER=smartsql_user
+POSTGRES_PASSWORD=smartsql_password
+
+# External APIs
+TOMTOM_API_KEY=your_tomtom_api_key_here
+GOOGLE_MAPS_API_KEY=your_google_maps_key_here
+
+# Redis Configuration
+REDIS_URL=redis://localhost:6379
+
+# Application Settings
+ENVIRONMENT=development
+SECRET_KEY=your-secret-key-here
+LOG_LEVEL=INFO
+CORS_ORIGINS=http://localhost:3000,http://localhost:8080
+
+# Rate Limiting
+RATE_LIMIT_PER_MINUTE=60
+RATE_LIMIT_BURST=10
+
+---
+
+# ================================================
+# KUBERNETES DEPLOYMENT (Production)
+# ================================================
+
+# k8s-deployment.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: smartsql-route-advisor
+
+---
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: smartsql-route-advisor
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+      - name: postgres
+        image: postgis/postgis:15-3.3
+        env:
+        - name: POSTGRES_DB
+          value: "smartsql_routes"
+        - name: POSTGRES_USER
+          value: "smartsql_user"
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-secret
+              key: password
+        ports:
+        - containerPort: 5432
+        volumeMounts:
+        - name: postgres-storage
+          mountPath: /var/lib/postgresql/data
+      volumes:
+      - name: postgres-storage
+        persistentVolumeClaim:
+          claimName: postgres-pvc
+
+---
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: smartsql-route-advisor
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      containers:
+      - name: backend
+        image: smartsql/backend:latest
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: app-secrets
+              key: database-url
+        - name: TOMTOM_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: app-secrets
+              key: tomtom-api-key
+        ports:
+        - containerPort: 8000
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 8000
+          initialDelaySeconds: 5
+          periodSeconds: 5
+
+---
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend-service
+  namespace: smartsql-route-advisor
+spec:
+  selector:
+    app: backend
+  ports:
+  - protocol: TCP
+    port: 80
+    targetPort: 8000
+  type: LoadBalancer
+
+---
+
+# ================================================
+# TERRAFORM INFRASTRUCTURE (AWS)
+# ================================================
+
+# terraform/main.tf
+provider "aws" {
+  region = var.aws_region
+}
+
+# VPC Configuration
+resource "aws_vpc" "smartsql_vpc" {
+  cidr_block           = "10.0.0.0/16"
+  enable_dns_hostnames = true
+  enable_dns_support   = true
+
+  tags = {
+    Name = "smartsql-vpc"
+    Environment = var.environment
+  }
+}
+
+# RDS PostgreSQL Instance
+resource "aws_db_instance" "smartsql_db" {
+  identifier = "smartsql-postgres"
+  
+  engine         = "postgres"
+  engine_version = "15.4"
+  instance_class = "db.t3.micro"
+  
+  allocated_storage     = 20
+  max_allocated_storage = 100
+  storage_type         = "gp2"
+  storage_encrypted    = true
+  
+  db_name  = "smartsql_routes"
+  username = var.db_username
+  password = var.db_password
+  
+  vpc_security_group_ids = [aws_security_group.rds_sg.id]
+  db_subnet_group_name   = aws_db_subnet_group.smartsql_subnet_group.name
+  
+  backup_retention_period = 7
+  backup_window          = "03:00-04:00"
+  maintenance_window     = "sun:04:00-sun:05:00"
+  
+  skip_final_snapshot = true
+  deletion_protection = false
+
+  tags = {
+    Name = "smartsql-postgres"
+    Environment = var.environment
+  }
+}
+
+# ECS Cluster for Backend
+resource "aws_ecs_cluster" "smartsql_cluster" {
+  name = "smartsql-cluster"
+
+  capacity_providers = ["FARGATE"]
+  default_capacity_provider_strategy {
+    capacity_provider = "FARGATE"
+    weight           = 100
+  }
+
+  tags = {
+    Name = "smartsql-cluster"
+    Environment = var.environment
+  }
+}
+
+# S3 Bucket for Frontend Static Files
+resource "aws_s3_bucket" "frontend_bucket" {
+  bucket = "smartsql-frontend-${random_string.bucket_suffix.result}"
+
+  tags = {
+    Name = "smartsql-frontend"
+    Environment = var.environment
+  }
+}
+
+resource "aws_s3_bucket_website_configuration" "frontend_website" {
+  bucket = aws_s3_bucket.frontend_bucket.id
+
+  index_document {
+    suffix = "index.html"
+  }
+
+  error_document {
+    key = "index.html"
+  }
+}
+
+# CloudFront Distribution
+resource "aws_cloudfront_distribution" "frontend_distribution" {
+  origin {
+    domain_name = aws_s3_bucket.frontend_bucket.bucket_domain_name
+    origin_id   = "S3-${aws_s3_bucket.frontend_bucket.id}"
+
+    s3_origin_config {
+      origin_access_identity = aws_cloudfront_origin_access_identity.frontend_oai.cloudfront_access_identity_path
+    }
+  }
+
+  enabled             = true
+  is_ipv6_enabled     = true
+  default_root_object = "index.html"
+
+  default_cache_behavior {
+    allowed_methods  = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+    cached_methods   = ["GET", "HEAD"]
+    target_origin_id = "S3-${aws_s3_bucket.frontend_bucket.id}"
+
+    forwarded_values {
+      query_string = false
+      cookies {
+        forward = "none"
+      }
+    }
+
+    viewer_protocol_policy = "redirect-to-https"
+    min_ttl                = 0
+    default_ttl            = 3600
+    max_ttl                = 86400
+  }
+
+  restrictions {
+    geo_restriction {
+      restriction_type = "none"
+    }
+  }
+
+  viewer_certificate {
+    cloudfront_default_certificate = true
+  }
+
+  tags = {
+    Name = "smartsql-frontend-cdn"
+    Environment = var.environment
+  }
+}
+
+# Variables
+variable "aws_region" {
+  description = "AWS region"
+  type        = string
+  default     = "us-west-2"
+}
+
+variable "environment" {
+  description = "Environment name"
+  type        = string
+  default     = "production"
+}
+
+variable "db_username" {
+  description = "Database username"
+  type        = string
+  default     = "smartsql_user"
+}
+
+variable "db_password" {
+  description = "Database password"
+  type        = string
+  sensitive   = true
+}
+
+# Random string for unique bucket name
+resource "random_string" "bucket_suffix" {
+  length  = 8
+  special = false
+  upper   = false
+}
+
+---
+
+# ================================================
+# GITHUB ACTIONS CI/CD PIPELINE
+# ================================================
+
+# .github/workflows/ci-cd.yml
+name: SmartSQL Route Advisor CI/CD
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  POSTGRES_PASSWORD: postgres
+  POSTGRES_DB: smartsql_routes_test
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    
+    services:
+      postgres:
+        image: postgis/postgis:15-3.3
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: smartsql_routes_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+        pip install pytest pytest-asyncio pytest-cov
+    
+    - name: Setup test database
+      run: |
+        export DATABASE_URL="postgresql://postgres:postgres@localhost:5432/smartsql_routes_test"
+        python -c "
+        import asyncio
+        import asyncpg
+        async def setup_db():
+            conn = await asyncpg.connect('postgresql://postgres:postgres@localhost:5432/smartsql_routes_test')
+            with open('sql/create_tables.sql', 'r') as f:
+                await conn.execute(f.read())
+            await conn.close()
+        asyncio.run(setup_db())
+        "
+    
+    - name: Run tests
+      run: |
+        export DATABASE_URL="postgresql://postgres:postgres@localhost:5432/smartsql_routes_test"
+        python -m pytest tests/ -v --cov=backend --cov-report=xml
+    
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@v3
+      with:
+        file: ./coverage.xml
+
+  build-and-deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v2
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: us-west-2
+    
+    - name: Login to Amazon ECR
+      id: login-ecr
+      uses: aws-actions/amazon-ecr-login@v1
+    
+    - name: Build and push backend image
+      env:
+        ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        ECR_REPOSITORY: smartsql-backend
+        IMAGE_TAG: ${{ github.sha }}
+      run: |
+        docker build -f Dockerfile.backend -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
+        docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+        docker tag $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG $ECR_REGISTRY/$ECR_REPOSITORY:latest
+        docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
+    
+    - name: Deploy to ECS
+      run: |
+        aws ecs update-service --cluster smartsql-cluster --service smartsql-backend --force-new-deployment
+    
+    - name: Deploy frontend to S3
+      run: |
+        aws s3 sync ./frontend s3://smartsql-frontend-bucket --delete
+        aws cloudfront create-invalidation --distribution-id ${{ secrets.CLOUDFRONT_DISTRIBUTION_ID }} --paths "/*"
+
+---
+
+# ================================================
+# MONITORING & OBSERVABILITY
+# ================================================
+
+# monitoring/prometheus.yml
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - "alert_rules.yml"
+
+scrape_configs:
+  - job_name: 'smartsql-backend'
+    static_configs:
+      - targets: ['backend:8000']
+    metrics_path: '/metrics'
+    scrape_interval: 5s
+
+  - job_name: 'postgres-exporter'
+    static_configs:
+      - targets: ['postgres-exporter:9187']
+
+  - job_name: 'node-exporter'
+    static_configs:
+      - targets: ['node-exporter:9100']
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+          - alertmanager:9093
+
+---
+
+# monitoring/alert_rules.yml
+groups:
+- name: smartsql_alerts
+  rules:
+  - alert: HighResponseTime
+    expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m])) > 2
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: "High response time detected"
+      description: "95th percentile response time is {{ $value }}s"
+
+  - alert: HighErrorRate
+    expr: rate(http_requests_total{status=~"5.."}[5m]) > 0.1
+    for: 2m
+    labels:
+      severity: critical
+    annotations:
+      summary: "High error rate detected"
+      description: "Error rate is {{ $value }} errors per second"
+
+  - alert: DatabaseConnectionsHigh
+    expr: pg_stat_database_numbackends > 80
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: "High database connections"
+      description: "Database has {{ $value }} active connections"
+
+---
+
+# ================================================
+# TESTING CONFIGURATION
+# ================================================
+
+# tests/conftest.py
+import pytest
+import asyncio
+import asyncpg
+from httpx import AsyncClient
+from fastapi.testclient import TestClient
+from backend.main import app
+
+@pytest.fixture(scope="session")
+def event_loop():
+    """Create an instance of the default event loop for the test session."""
+    loop = asyncio.get_event_loop_policy().new_event_loop()
+    yield loop
+    loop.close()
+
+@pytest.fixture
+async def db_connection():
+    """Provide a database connection for testing."""
+    conn = await asyncpg.connect("postgresql://postgres:postgres@localhost:5432/smartsql_routes_test")
+    yield conn
+    await conn.close()
+
+@pytest.fixture
+async def client():
+    """Provide an HTTP client for testing."""
+    async with AsyncClient(app=app, base_url="http://test") as ac:
+        yield ac
+
+@pytest.fixture
+def test_client():
+    """Provide a test client for sync tests."""
+    return TestClient(app)
+
+---
+
+# tests/test_api.py
+import pytest
+from httpx import AsyncClient
+
+@pytest.mark.asyncio
+async def test_health_check(client: AsyncClient):
+    """Test the health check endpoint."""
+    response = await client.get("/")
+    assert response.status_code == 200
+    data = response.json()
+    assert "message" in data
+    assert data["status"] == "running"
+
+@pytest.mark.asyncio
+async def test_get_cities(client: AsyncClient):
+    """Test getting cities endpoint."""
+    response = await client.get("/api/cities")
+    assert response.status_code == 200
+    data = response.json()
+    assert isinstance(data, list)
+    assert len(data) > 0
+
+@pytest.mark.asyncio
+async def test_calculate_route(client: AsyncClient):
+    """Test route calculation endpoint."""
+    route_request = {
+        "start": {"lat": 17.3850, "lng": 78.4867},
+        "end": {"lat": 17.4240, "lng": 78.3480},
+        "city_code": "hyderabad",
+        "session_id": "test_session"
+    }
+    
+    response = await client.post("/api/route/calculate", json=route_request)
+    assert response.status_code == 200
+    data = response.json()
+    assert "route_id" in data
+    assert "total_distance_km" in data
+    assert "estimated_time_minutes" in data
+
+@pytest.mark.asyncio
+async def test_invalid_coordinates(client: AsyncClient):
+    """Test route calculation with invalid coordinates."""
+    route_request = {
+        "start": {"lat": 200, "lng": 78.4867},  # Invalid latitude
+        "end": {"lat": 17.4240, "lng": 78.3480},
+        "city_code": "hyderabad"
+    }
+    
+    response = await client.post("/api/route/calculate", json=route_request)
+    assert response.status_code == 422  # Validation error
+
+---
+
+# ================================================
+# LOAD TESTING WITH LOCUST
+# ================================================
+
+# tests/load_test.py
+from locust import HttpUser, task, between
+
+class RouteAdvisorUser(HttpUser):
+    wait_time = between(1, 3)
+    
+    def on_start(self):
+        """Initialize test data."""
+        self.cities = ["hyderabad", "bangalore", "chennai"]
+        self.coordinates = {
+            "hyderabad": [(17.3850, 78.4867), (17.4240, 78.3480)],
+            "bangalore": [(12.9716, 77.5946), (13.0200, 77.6200)],
+            "chennai": [(13.0827, 80.2707), (13.0500, 80.2500)]
+        }
+    
+    @task(3)
+    def get_cities(self):
+        """Test getting cities."""
+        self.client.get("/api/cities")
+    
+    @task(2)
+    def get_segments(self):
+        """Test getting road segments."""
+        city = self.cities[0]  # Use first city
+        self.client.get(f"/api/segments/{city}")
+    
+    @task(5)
+    def calculate_route(self):
+        """Test route calculation."""
+        city = "hyderabad"
+        coords = self.coordinates[city]
+        
+        route_request = {
+            "start": {"lat": coords[0][0], "lng": coords[0][1]},
+            "end": {"lat": coords[1][0], "lng": coords[1][1]},
+            "city_code": city,
+            "session_id": f"load_test_{self.environment.runner.user_count}"
+        }
+        
+        self.client.post("/api/route/calculate", json=route_request)
+    
+    @task(1)
+    def get_traffic_data(self):
+        """Test getting traffic data."""
+        # Assume segment ID 1 exists
+        self.client.get("/api/traffic/1")
+
+---
+
+# ================================================
+# SECURITY CONFIGURATION
+# ================================================
+
+# security/rate_limiter.py
+from fastapi import Request, HTTPException
+from fastapi.security import HTTPBearer
+import time
+import redis
+from typing import Dict, Optional
+
+class RateLimiter:
+    def __init__(self, redis_client, max_requests: int = 60, window_seconds: int = 60):
+        self.redis = redis_client
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+    
+    async def check_rate_limit(self, request: Request) -> bool:
+        """Check if request is within rate limit."""
+        client_ip = request.client.host
+        key = f"rate_limit:{client_ip}"
+        
+        current_time = int(time.time())
+        window_start = current_time - self.window_seconds
+        
+        # Remove old entries
+        await self.redis.zremrangebyscore(key, 0, window_start)
+        
+        # Count current requests
+        current_requests = await self.redis.zcard(key)
+        
+        if current_requests >= self.max_requests:
+            raise HTTPException(
+                status_code=429,
+                detail="Rate limit exceeded. Try again later."
+            )
+        
+        # Add current request
+        await self.redis.zadd(key, {str(current_time): current_time})
+        await self.redis.expire(key, self.window_seconds)
+        
+        return True
+
+# security/auth.py
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+import jwt
+from datetime import datetime, timedelta
+
+security = HTTPBearer()
+
+SECRET_KEY = "your-secret-key-here"  # Use environment variable in production
+ALGORITHM = "HS256"
+
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
+    """Create JWT access token."""
+    to_encode = data.copy()
+    if expires_delta:
+        expire = datetime.utcnow() + expires_delta
+    else:
+        expire = datetime.utcnow() + timedelta(minutes=15)
+    
+    to_encode.update({"exp": expire})
+    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return encoded_jwt
+
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    """Validate JWT token and get current user."""
+    try:
+        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+        username: str = payload.get("sub")
+        if username is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Could not validate credentials"
+            )
+        return username
+    except jwt.PyJWTError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials"
+        )
+
+---
+
+# ================================================
+# MAKEFILE FOR EASY DEVELOPMENT
+# ================================================
+
+# Makefile
+.PHONY: help install dev test build deploy clean
+
+help: ## Show this help message
+	@echo "SmartSQL Route Advisor - Development Commands"
+	@echo "============================================="
+	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "\033[36m%-20s\033[0m %s\n", $1, $2}' $(MAKEFILE_LIST)
+
+install: ## Install dependencies
+	pip install -r requirements.txt
+	npm install  # If using Node.js for frontend build
+
+dev: ## Start development environment
+	docker-compose up -d postgres redis
+	sleep 5
+	python -m uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000
+
+dev-full: ## Start full development environment with Docker
+	docker-compose up --build
+
+test: ## Run tests
+	python -m pytest tests/ -v --cov=backend
+
+test-load: ## Run load tests
+	locust -f tests/load_test.py --host=http://localhost:8000
+
+lint: ## Run code linting
+	black backend/
+	flake8 backend/
+	mypy backend/
+
+build: ## Build Docker images
+	docker build -f Dockerfile.backend -t smartsql/backend:latest .
+	docker build -f Dockerfile.frontend -t smartsql/frontend:latest .
+
+deploy-local: ## Deploy locally with Docker Compose
+	docker-compose up -d
+
+deploy-aws: ## Deploy to AWS
+	terraform -chdir=terraform apply
+	./scripts/deploy-aws.sh
+
+clean: ## Clean up development environment
+	docker-compose down -v
+	docker system prune -f
+
+db-migrate: ## Run database migrations
+	python -c "
+	import asyncio
+	import asyncpg
+	async def migrate():
+	    conn = await asyncpg.connect('$(DATABASE_URL)')
+	    with open('sql/create_tables.sql', 'r') as f:
+	        await conn.execute(f.read())
+	    await conn.close()
+	asyncio.run(migrate())
+	"
+
+db-seed: ## Seed database with sample data
+	python scripts/seed_database.py
+
+logs: ## View application logs
+	docker-compose logs -f backend
+
+monitor: ## Start monitoring stack
+	docker-compose -f docker-compose.monitoring.yml up -d
+
+---
+
+# ================================================
+# README TEMPLATE
+# ================================================
+
+# SmartSQL Route Advisor
+
+🚗 **Intelligent route planning with real-time traffic analysis using PostgreSQL and advanced SQL algorithms.**
+
+## 🌟 Features
+
+- **Real-time Traffic Analysis** - Live traffic data integration with TomTom API
+- **SQL-based Routing** - Advanced PostgreSQL with PostGIS for spatial operations
+- **Interactive Web Interface** - Modern frontend with Leaflet.js maps
+- **Multi-city Support** - Hyderabad, Bangalore, Chennai with expandable architecture
+- **Traffic Anomaly Detection** - AI-powered traffic pattern analysis
+- **RESTful API** - FastAPI backend with comprehensive endpoints
+- **Scalable Architecture** - Docker containerized with Kubernetes support
+
+## 🚀 Quick Start
+
+### Prerequisites
+- Docker & Docker Compose
+- Python 3.11+
+- PostgreSQL 15+ with PostGIS
+- TomTom API Key (optional, falls back to simulation)
+
+### Development Setup
+
+1. **Clone the repository**
+   ```bash
+   git clone https://github.com/yourusername/smartsql-route-advisor.git
+   cd smartsql-route-advisor
+   ```
+
+2. **Environment Setup**
+   ```bash
+   cp .env.example .env
+   # Edit .env with your configuration
+   ```
+
+3. **Start Development Environment**
+   ```bash
+   make dev-full
+   ```
+
+4. **Access the Application**
+   - Frontend: http://localhost:3000
+   - Backend API: http://localhost:8000
+   - API Docs: http://localhost:8000/docs
+   - pgAdmin: http://localhost:5050
+
+## 📁 Project Structure
+
+```
+SmartSQL-Route-Advisor/
+├── backend/                 # FastAPI backend
+│   ├── main.py             # Main application
+│   ├── models/             # Pydantic models
+│   ├── services/           # Business logic
+│   └── utils/              # Utility functions
+├── frontend/               # Web frontend
+│   ├── index.html          # Main HTML
+│   ├── styles.css          # Styling
+│   └── script.js           # JavaScript logic
+├── sql/                    # Database scripts
+│   ├── create_tables.sql   # Table creation
+│   ├── functions.sql       # SQL functions
+│   └── seed_data.sql       # Sample data
+├── terraform/              # Infrastructure as Code
+├── tests/                  # Test suite
+├── monitoring/             # Observability config
+└── docker-compose.yml      # Development environment
+```
+
+## 🔧 Configuration
+
+### Database Configuration
+- PostgreSQL 15+ with PostGIS extension
+- Connection pooling with asyncpg
+- Automated migrations and seeding
+
+### API Configuration
+- FastAPI with automatic OpenAPI documentation
+- Rate limiting and authentication
+- CORS configuration for frontend integration
+
+### Frontend Configuration
+- Vanilla JavaScript with modern ES6+ features
+- Leaflet.js for interactive maps
+- Responsive design with CSS Grid/Flexbox
+
+## 📊 API Endpoints
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/api/cities` | GET | Get available cities |
+| `/api/segments/{city}` | GET | Get road segments for city |
+| `/api/route/calculate` | POST | Calculate optimal route |
+| `/api/traffic/{segment_id}` | GET | Get traffic data |
+| `/api/analytics/traffic-summary` | GET | Traffic analytics |
+
+## 🛠️ Development Commands
+
+```bash
+make help          # Show available commands
+make dev           # Start development server
+make test          # Run test suite
+make test-load     # Run load tests
+make lint          # Code linting
+make build         # Build Docker images
+make deploy-aws    # Deploy to AWS
+```
+
+## 🚀 Deployment
+
+### Local Deployment
+```bash
+make deploy-local
+```
+
+### AWS Deployment
+```bash
+# Configure AWS credentials
+aws configure
+
+# Deploy infrastructure
+cd terraform
+terraform init
+terraform apply
+
+# Deploy application
+make deploy-aws
+```
+
+### Kubernetes Deployment
+```bash
+kubectl apply -f k8s-deployment.yaml
+```
+
+## 📈 Monitoring
+
+- **Prometheus** - Metrics collection
+- **Grafana** - Visualization dashboards
+- **AlertManager** - Alert notifications
+- **Structured Logging** - JSON formatted logs
+
+## 🧪 Testing
+
+- **Unit Tests** - pytest with asyncio support
+- **Integration Tests** - Database and API testing
+- **Load Testing** - Locust performance testing
+- **Coverage Reports** - Comprehensive test coverage
+
+## 🔒 Security
+
+- **Rate Limiting** - Redis-based request throttling
+- **JWT Authentication** - Secure API access
+- **Input Validation** - Pydantic model validation
+- **SQL Injection Prevention** - Parameterized queries
+
+## 📚 Documentation
+
+- **API Documentation** - Auto-generated OpenAPI docs
+- **Database Schema** - ERD and table documentation
+- **Deployment Guide** - Step-by-step deployment instructions
+- **Development Guide** - Local development setup
+
+## 🤝 Contributing
+
+1. Fork the repository
+2. Create a feature branch
+3. Make your changes
+4. Add tests for new functionality
+5. Run the test suite
+6. Submit a pull request
+
+## 📄 License
+
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
+## 🙏 Acknowledgments
+
+- PostgreSQL & PostGIS community
+- FastAPI framework
+- Leaflet.js mapping library
+- TomTom Traffic API
+- Open source contributors
+    
